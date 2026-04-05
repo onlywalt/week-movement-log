@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-const STORAGE_KEY = "weekMovementLog";
+const STORAGE_KEY = "weekMovementLogClean";
 const ACTIVITIES = ["Ride", "Café", "Walk", "Mobility", "Custom"];
 const DURATIONS = [15, 30, 45, 60];
 
@@ -8,12 +8,12 @@ export default function App() {
   const [selectedActivity, setSelectedActivity] = useState("");
   const [entries, setEntries] = useState([]);
   const [note, setNote] = useState("");
-  const [cafeName, setCafeName] = useState("");
-  const [rating, setRating] = useState(4);
-  const [photo, setPhoto] = useState(null);
-  const [photoName, setPhotoName] = useState("");
   const [customMinutes, setCustomMinutes] = useState("");
-  const fileInputRef = useRef(null);
+  const [isListening, setIsListening] = useState(false);
+  const [speechSupported, setSpeechSupported] = useState(false);
+  const [dictationStatus, setDictationStatus] = useState("Mic off");
+
+  const recognitionRef = useRef(null);
 
   useEffect(() => {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
@@ -23,6 +23,74 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
   }, [entries]);
+
+  useEffect(() => {
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setSpeechSupported(false);
+      setDictationStatus("Voice not supported");
+      return;
+    }
+
+    setSpeechSupported(true);
+
+    const recognition = new SpeechRecognition();
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.lang = "en-CA";
+
+    recognition.onstart = () => {
+      setIsListening(true);
+      setDictationStatus("Listening...");
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+      setDictationStatus("Mic off");
+    };
+
+    recognition.onerror = (event) => {
+      setIsListening(false);
+
+      if (event.error === "not-allowed") {
+        setDictationStatus("Mic blocked");
+      } else if (event.error === "no-speech") {
+        setDictationStatus("No speech");
+      } else {
+        setDictationStatus("Speech error");
+      }
+    };
+
+    recognition.onresult = (event) => {
+      let finalTranscript = "";
+
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const transcript = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalTranscript += transcript + " ";
+        }
+      }
+
+      if (finalTranscript.trim()) {
+        setNote((prev) => {
+          const spacer = prev.trim() ? " " : "";
+          return prev + spacer + finalTranscript.trim();
+        });
+      }
+    };
+
+    recognitionRef.current = recognition;
+
+    return () => {
+      try {
+        recognition.stop();
+      } catch {
+        // ignore cleanup errors
+      }
+    };
+  }, []);
 
   const todayLabel = useMemo(() => {
     return new Date().toLocaleDateString("en-CA", {
@@ -41,34 +109,39 @@ export default function App() {
     }, 0);
   }, [entries]);
 
-  const handlePhotoChange = (event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  const handleStartDictation = () => {
+    if (!recognitionRef.current) return;
 
-    setPhotoName(file.name);
-
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setPhoto(reader.result);
-    };
-    reader.readAsDataURL(file);
+    try {
+      recognitionRef.current.start();
+    } catch {
+      setDictationStatus("Mic already active");
+    }
   };
 
-  const clearPhoto = () => {
-    setPhoto(null);
-    setPhotoName("");
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
+  const handleStopDictation = () => {
+    if (!recognitionRef.current) return;
+
+    try {
+      recognitionRef.current.stop();
+    } catch {
+      setDictationStatus("Unable to stop");
     }
   };
 
   const resetForm = () => {
     setSelectedActivity("");
     setNote("");
-    setCafeName("");
-    setRating(4);
     setCustomMinutes("");
-    clearPhoto();
+    setDictationStatus("Mic off");
+
+    if (recognitionRef.current && isListening) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
+    }
   };
 
   const handleSave = (minutes) => {
@@ -77,20 +150,11 @@ export default function App() {
       return;
     }
 
-    if (selectedActivity === "Café" && !cafeName.trim()) {
-      alert("Add a café name first.");
-      return;
-    }
-
     const newEntry = {
       id: Date.now(),
       activity: selectedActivity,
       duration: Number(minutes),
       note: note.trim(),
-      cafeName: selectedActivity === "Café" ? cafeName.trim() : "",
-      rating: selectedActivity === "Café" ? rating : null,
-      photo,
-      photoName,
       createdAt: new Date().toISOString(),
     };
 
@@ -100,6 +164,11 @@ export default function App() {
 
   const handleCustomSave = () => {
     const mins = Number(customMinutes);
+
+    if (!selectedActivity) {
+      alert("Select an activity first.");
+      return;
+    }
 
     if (!mins || mins <= 0) {
       alert("Enter valid minutes.");
@@ -117,12 +186,20 @@ export default function App() {
     setEntries([]);
   };
 
+  const deleteEntry = (id) => {
+    const confirmed = window.confirm("Delete this entry?");
+    if (!confirmed) return;
+
+    setEntries((prev) => prev.filter((entry) => entry.id !== id));
+  };
+
   return (
     <div style={styles.page}>
       <div style={styles.container}>
         <header style={styles.header}>
           <div style={styles.date}>{todayLabel}</div>
           <div style={styles.week}>This Week: {formatMinutes(thisWeekMinutes)}</div>
+          <div style={styles.version}>Clean v1</div>
         </header>
 
         <section style={styles.quickEntrySection}>
@@ -148,88 +225,50 @@ export default function App() {
             })}
           </div>
 
-          {selectedActivity === "Café" && (
-            <div style={styles.section}>
-              <label style={styles.fieldLabel}>Café name</label>
-              <input
-                value={cafeName}
-                onChange={(e) => setCafeName(e.target.value)}
-                placeholder="Add café name"
-                style={styles.input}
-              />
-
-              <label style={styles.fieldLabel}>Rating</label>
-              <div style={styles.ratingRow}>
-                {[1, 2, 3, 4, 5].map((value) => {
-                  const isActive = rating === value;
-
-                  return (
-                    <button
-                      key={value}
-                      type="button"
-                      onClick={() => setRating(value)}
-                      style={{
-                        ...styles.ratingBtn,
-                        ...(isActive ? styles.ratingBtnActive : {}),
-                      }}
-                    >
-                      {value}
-                    </button>
-                  );
-                })}
-              </div>
+          <div style={styles.section}>
+            <div style={styles.noteHeaderRow}>
+              <label style={styles.fieldLabel}>Note</label>
+              <div style={styles.dictationStatus}>{dictationStatus}</div>
             </div>
-          )}
 
-          {selectedActivity && (
-            <>
-              <div style={styles.section}>
-                <label style={styles.fieldLabel}>Note</label>
-                <textarea
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="Add a quick note (optional)"
-                  rows={3}
-                  style={styles.textarea}
-                />
-              </div>
+            <textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Add a quick note"
+              rows={4}
+              style={styles.textarea}
+            />
 
-              <div style={styles.section}>
-                <label style={styles.fieldLabel}>Photo (optional)</label>
+            <div style={styles.dictationRow}>
+              <button
+                type="button"
+                onClick={handleStartDictation}
+                disabled={!speechSupported || isListening}
+                style={{
+                  ...styles.dictationBtn,
+                  ...((!speechSupported || isListening)
+                    ? styles.dictationBtnDisabled
+                    : {}),
+                }}
+              >
+                Start Dictation
+              </button>
 
-                <div style={styles.photoActions}>
-                  <label style={styles.photoButton}>
-                    Attach photo
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handlePhotoChange}
-                      style={styles.hiddenInput}
-                    />
-                  </label>
-
-                  {photo && (
-                    <button
-                      type="button"
-                      onClick={clearPhoto}
-                      style={styles.clearPhotoBtn}
-                    >
-                      Remove
-                    </button>
-                  )}
-                </div>
-
-                {photoName ? <div style={styles.fileName}>{photoName}</div> : null}
-
-                {photo ? (
-                  <div style={styles.previewWrap}>
-                    <img src={photo} alt="Preview" style={styles.previewImage} />
-                  </div>
-                ) : null}
-              </div>
-            </>
-          )}
+              <button
+                type="button"
+                onClick={handleStopDictation}
+                disabled={!speechSupported || !isListening}
+                style={{
+                  ...styles.stopBtn,
+                  ...((!speechSupported || !isListening)
+                    ? styles.dictationBtnDisabled
+                    : {}),
+                }}
+              >
+                Stop
+              </button>
+            </div>
+          </div>
 
           <div style={styles.section}>
             <div style={styles.sectionTitle}>Time</div>
@@ -282,43 +321,37 @@ export default function App() {
             <div style={styles.emptyCard}>
               <div style={styles.emptyTitle}>No entries yet</div>
               <div style={styles.emptyText}>
-                Your rides, café stops, notes, and photos will show up here.
+                Your movement notes will show up here.
               </div>
             </div>
           ) : (
             <div style={styles.timelineList}>
               {entries.map((entry) => (
                 <article key={entry.id} style={styles.entryCard}>
-                  {entry.photo ? (
-                    <div style={styles.entryPhotoWrap}>
-                      <img
-                        src={entry.photo}
-                        alt={entry.activity}
-                        style={styles.entryPhoto}
-                      />
-                    </div>
-                  ) : null}
-
                   <div style={styles.entryMeta}>
                     {formatEntryDate(entry.createdAt)}
                   </div>
 
                   <div style={styles.entryTopRow}>
                     <div style={styles.entryActivity}>{entry.activity}</div>
-                    <div style={styles.entryDuration}>{entry.duration}m</div>
+
+                    <div style={styles.entryRight}>
+                      <div style={styles.entryDuration}>{entry.duration}m</div>
+                      <button
+                        type="button"
+                        onClick={() => deleteEntry(entry.id)}
+                        style={styles.deleteEntryBtn}
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </div>
-
-                  {entry.cafeName ? (
-                    <div style={styles.entryCafe}>{entry.cafeName}</div>
-                  ) : null}
-
-                  {entry.rating ? (
-                    <div style={styles.entryRating}>Rating: {entry.rating}/5</div>
-                  ) : null}
 
                   {entry.note ? (
                     <div style={styles.entryNote}>“{entry.note}”</div>
-                  ) : null}
+                  ) : (
+                    <div style={styles.entryNoteEmpty}>No note</div>
+                  )}
                 </article>
               ))}
             </div>
@@ -365,7 +398,8 @@ const styles = {
     background: "#f3f3f3",
     display: "flex",
     justifyContent: "center",
-    fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    fontFamily:
+      'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
     color: "#111",
   },
   container: {
@@ -387,6 +421,11 @@ const styles = {
     fontSize: "18px",
     fontWeight: 700,
     color: "#111",
+    marginBottom: "6px",
+  },
+  version: {
+    fontSize: "12px",
+    color: "#999",
   },
   quickEntrySection: {
     marginBottom: "32px",
@@ -435,17 +474,6 @@ const styles = {
     color: "#555",
     fontWeight: 600,
   },
-  input: {
-    height: "44px",
-    borderRadius: "12px",
-    border: "1px solid #cccccc",
-    background: "#fff",
-    color: "#111",
-    padding: "0 12px",
-    fontSize: "15px",
-    outline: "none",
-    boxSizing: "border-box",
-  },
   textarea: {
     borderRadius: "12px",
     border: "1px solid #cccccc",
@@ -455,77 +483,51 @@ const styles = {
     fontSize: "15px",
     outline: "none",
     resize: "vertical",
-    minHeight: "84px",
+    minHeight: "96px",
     boxSizing: "border-box",
     fontFamily: "inherit",
   },
-  ratingRow: {
-    display: "grid",
-    gridTemplateColumns: "repeat(5, 1fr)",
-    gap: "8px",
+  noteHeaderRow: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "12px",
   },
-  ratingBtn: {
-    height: "40px",
-    borderRadius: "10px",
-    border: "1px solid #cccccc",
-    background: "#fff",
-    color: "#111",
-    fontSize: "14px",
+  dictationStatus: {
+    fontSize: "12px",
+    color: "#777",
     fontWeight: 600,
-    cursor: "pointer",
   },
-  ratingBtnActive: {
-    background: "#222",
-    color: "#fff",
-    border: "1px solid #222",
-  },
-  photoActions: {
+  dictationRow: {
     display: "flex",
     gap: "10px",
-    alignItems: "center",
+    flexWrap: "wrap",
   },
-  photoButton: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    height: "44px",
-    padding: "0 16px",
+  dictationBtn: {
+    height: "42px",
+    padding: "0 14px",
+    borderRadius: "12px",
+    border: "1px solid #222",
+    background: "#222",
+    color: "#fff",
+    fontSize: "14px",
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  stopBtn: {
+    height: "42px",
+    padding: "0 14px",
     borderRadius: "12px",
     border: "1px solid #cccccc",
     background: "#fff",
     color: "#111",
-    fontSize: "15px",
+    fontSize: "14px",
     fontWeight: 600,
     cursor: "pointer",
   },
-  clearPhotoBtn: {
-    height: "44px",
-    padding: "0 16px",
-    borderRadius: "12px",
-    border: "1px solid #cccccc",
-    background: "#fff",
-    color: "#777",
-    fontSize: "14px",
-    cursor: "pointer",
-  },
-  hiddenInput: {
-    display: "none",
-  },
-  fileName: {
-    fontSize: "13px",
-    color: "#666",
-  },
-  previewWrap: {
-    borderRadius: "16px",
-    overflow: "hidden",
-    border: "1px solid #e3e3e3",
-    background: "#fafafa",
-  },
-  previewImage: {
-    display: "block",
-    width: "100%",
-    height: "220px",
-    objectFit: "cover",
+  dictationBtnDisabled: {
+    opacity: 0.45,
+    cursor: "not-allowed",
   },
   durationRow: {
     display: "grid",
@@ -619,18 +621,6 @@ const styles = {
     background: "#ffffff",
     padding: "18px",
   },
-  entryPhotoWrap: {
-    marginBottom: "14px",
-    borderRadius: "14px",
-    overflow: "hidden",
-    background: "#f5f5f5",
-  },
-  entryPhoto: {
-    display: "block",
-    width: "100%",
-    height: "220px",
-    objectFit: "cover",
-  },
   entryMeta: {
     fontSize: "12px",
     color: "#999",
@@ -639,7 +629,7 @@ const styles = {
   entryTopRow: {
     display: "flex",
     justifyContent: "space-between",
-    alignItems: "baseline",
+    alignItems: "flex-start",
     gap: "12px",
     marginBottom: "8px",
   },
@@ -649,25 +639,33 @@ const styles = {
     color: "#111",
     letterSpacing: "0.2px",
   },
+  entryRight: {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+  },
   entryDuration: {
     fontSize: "15px",
     fontWeight: 700,
     color: "#444",
     whiteSpace: "nowrap",
   },
-  entryCafe: {
-    fontSize: "15px",
-    color: "#222",
-    marginBottom: "6px",
-  },
-  entryRating: {
-    fontSize: "14px",
-    color: "#555",
-    marginBottom: "6px",
+  deleteEntryBtn: {
+    border: "none",
+    background: "none",
+    color: "#888",
+    fontSize: "13px",
+    cursor: "pointer",
+    padding: 0,
   },
   entryNote: {
     fontSize: "15px",
     color: "#444",
     lineHeight: 1.5,
+  },
+  entryNoteEmpty: {
+    fontSize: "14px",
+    color: "#999",
+    fontStyle: "italic",
   },
 };
